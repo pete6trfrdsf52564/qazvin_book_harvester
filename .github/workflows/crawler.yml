@@ -114,17 +114,24 @@ jobs:
         env:
           INPUT_TERMS: ${{ inputs.terms }}
           VAR_TERMS: ${{ vars.CRAWLER_TERMS }}
+        # Splitting is done in Python: `tr` works on bytes and corrupts Persian UTF-8 text.
         run: |
-          if [ -n "$INPUT_TERMS" ]; then
-            printf '%s\n' "$INPUT_TERMS" | tr ',،;' '\n\n\n' > logs/terms.txt
-          elif [ -n "$VAR_TERMS" ]; then
-            printf '%s\n' "$VAR_TERMS" | tr ',،;' '\n\n\n' > logs/terms.txt
-          elif [ -f terms.txt ]; then
-            cp terms.txt logs/terms.txt
-          else
-            cp terms.example.txt logs/terms.txt
-          fi
-          echo "Search terms:"; grep -v '^\s*#' logs/terms.txt | sed '/^\s*$/d'
+          python - <<'PY'
+          import os, re
+          from pathlib import Path
+          raw = os.environ.get("INPUT_TERMS") or os.environ.get("VAR_TERMS") or ""
+          if raw.strip():
+              terms = [t.strip() for t in re.split(r"[,\n;،]", raw) if t.strip()]
+              text = "\n".join(terms) + "\n"
+          else:
+              source = Path("terms.txt") if Path("terms.txt").exists() else Path("terms.example.txt")
+              text = source.read_text(encoding="utf-8-sig")
+          Path("logs/terms.txt").write_text(text, encoding="utf-8")
+          print("Search terms:")
+          for line in text.splitlines():
+              if line.strip() and not line.strip().startswith("#"):
+                  print(" -", line.strip())
+          PY
 
       - name: Crawl catalog metadata
         id: crawl
@@ -152,10 +159,13 @@ jobs:
         id: verify
         if: always()
         run: |
-          if [ -f "$DB_PATH" ] && python -m qazvinbooks check-db --database "$DB_PATH"; then
-            echo "ok=true" >> "$GITHUB_OUTPUT"
+          if [ ! -f "$DB_PATH" ]; then
+            echo "exists=false" >> "$GITHUB_OUTPUT"; echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "No database was produced."
+          elif python -m qazvinbooks check-db --database "$DB_PATH"; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"; echo "ok=true" >> "$GITHUB_OUTPUT"
           else
-            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "exists=true" >> "$GITHUB_OUTPUT"; echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Export JSONL, app database and report
@@ -205,8 +215,11 @@ jobs:
         env:
           CODE: ${{ steps.crawl.outputs.exit_code }}
           DB_OK: ${{ steps.verify.outputs.ok }}
+          DB_EXISTS: ${{ steps.verify.outputs.exists }}
         run: |
-          if [ "$DB_OK" != "true" ]; then echo "::error::Database failed integrity check; snapshot not uploaded."; exit 1; fi
+          if [ "$DB_EXISTS" = "true" ] && [ "$DB_OK" != "true" ]; then
+            echo "::error::Database failed integrity check; snapshot not uploaded."; exit 1
+          fi
           case "$CODE" in
             0) echo "Crawl finished." ;;
             3) echo "::error::The catalog answered HTTP 403 (IP refused). Use a self-hosted runner in Iran or set the QB_PROXY_URL secret."; exit 1 ;;

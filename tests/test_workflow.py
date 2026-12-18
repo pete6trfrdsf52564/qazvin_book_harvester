@@ -74,3 +74,10 @@ def test_gitignore_excludes_data_and_secrets():
     ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
     for entry in ("data/", "exports/", "logs/", "reports/", "*.sqlite3", "*.jsonl", ".env"):
         assert entry in ignore
+
+
+def test_terms_are_split_without_byte_level_tools():
+    steps = {s.get("name"): s for s in load()["jobs"]["crawl"]["steps"]}
+    run = steps["Resolve search terms"]["run"]
+    # `tr` splits bytes and broke Persian input in the first live workflow run.
+    assert "tr " not in run and "re.split" in run
