@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qazvin-book-harvester"
+version = "0.1.0"
+description = "A resumable Scrapy metadata harvester for the Qazvin Islamic Azad University library catalog"
+readme = "README.fa.md"
+requires-python = ">=3.11"
+license = { text = "Proprietary project code; source catalog data remains subject to its owner's terms" }
+authors = [{ name = "Local Project" }]
+dependencies = [
+  "Scrapy>=2.11,<3.0",
+  "lxml>=5.0,<7.0",
+  "pydantic>=2.7,<3.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.5"]
+
+[project.scripts]
+qazvin-books = "qazvinbooks.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["qazvinbooks*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
