@@ -1,0 +1,30 @@
+name: Proxy check
+
+# Ranks the proxies listed in the QB_PROXY_CANDIDATES secret by whether they can open the
+# catalog. Output shows candidate numbers only, never addresses.
+on:
+  workflow_dispatch:
+    inputs:
+      attempts:
+        description: "Requests per proxy"
+        required: false
+        default: "3"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Probe candidates
+        env:
+          QB_PROXY_CANDIDATES: ${{ secrets.QB_PROXY_CANDIDATES }}
+          ATTEMPTS: ${{ inputs.attempts || '3' }}
+        run: python scripts/probe_proxies.py --attempts "$ATTEMPTS"
