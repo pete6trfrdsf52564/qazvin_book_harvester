@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 from lxml import etree, html
 
 from .normalize import normalize_text
+from .quality import stable_source_key
 
 _RECORD_NO = re.compile(r"رکورد\s*شماره\s*([0-9۰-۹٠-٩]+)")
 
@@ -50,6 +51,31 @@ _LABEL_MAP = {
     "Edition": "edition",
     "Physical description": "physical_description",
     "Publication": "publication_place",
+    "Subtitle": "subtitle",
+    "Abstract": "abstract",
+    "Subject": "subject",
+    "Title": "title",
+    "Notes": "notes",
+    "Summary": "abstract",
+    "Date": "publication_year",
+    "Year": "publication_year",
+    # Common Simorgh / Iranian MARC display labels.
+    "عنوان و نام پدیدآور": "title_statement",
+    "وضعیت ویراست": "edition",
+    "ویراست": "edition",
+    "مشخصات نشر": "publication_place",
+    "یادداشت": "notes",
+    "یادداشت کلی": "notes",
+    "خلاصه": "abstract",
+    "توضیحات": "description",
+    "شناسه افزوده": "authors",
+    "سرشناسه": "primary_author",
+    "رده بندی کنگره": "call_number",
+    "رده بندی دیویی": "dewey",
+    "شماره کتابشناسی ملی": "national_bibliography_number",
+    "زبان": "language",
+    "نوع مدرک": "material_type",
+    "تعداد صفحات": "physical_description",
 }
 
 
@@ -168,9 +194,19 @@ def parse_result_page(page_html: str, page_url: str) -> tuple[list[dict[str, Any
         if call_number and _RECORD_NO.search(call_number):
             call_number = None
 
-        source_key = f"recid:{rec_id}" if rec_id else (f"mfn:{source_mfn}" if source_mfn else "")
+        # RecId is a per-search sequence number and must not be used as identity.
+        # The GetVolList link carries the real MFN, database id and server name; it is
+        # parsed from the href only and never requested.
+        vol_links = row.xpath(".//a[contains(@href, '_RQ=GetVolList')]/@href")
+        vol_params = _query_values(urljoin(page_url, vol_links[0])) if vol_links else {}
+        source_server = vol_params.get("_Sname")
+        source_db_id = vol_params.get("_dbId")
+        if vol_params.get("_mfn"):
+            source_mfn = normalize_text(vol_params["_mfn"])
+        source_key = stable_source_key(source_server, source_db_id, source_mfn) or ""
         if not source_key:
             stable = normalize_text(title) + "|" + normalize_text(field_dict.get("primary_author", ""))
+            # No MFN: fall back to a content fingerprint (flagged by its prefix).
             source_key = "fingerprint:" + hashlib.sha256(stable.encode("utf-8")).hexdigest()
         if source_key in seen:
             continue
@@ -185,6 +221,8 @@ def parse_result_page(page_html: str, page_url: str) -> tuple[list[dict[str, Any
         records.append(
             {
                 "source_key": source_key,
+                "source_server": source_server,
+                "source_db_id": source_db_id,
                 "source_rec_id": rec_id,
                 "source_mfn": source_mfn,
                 "source_rnum": rnum,

@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from qazvinbooks.parsing import parse_full_record, parse_result_page
 from qazvinbooks.normalize import fts_query, normalize_text
+from qazvinbooks.parsing import parse_full_record, parse_result_page
 
 FIXTURE = Path(__file__).parent / "fixtures" / "search_results_sample.html"
 
@@ -49,3 +49,15 @@ def test_normalized_english_full_record_labels():
     parsed = parse_full_record("<table><tr><td>ISBN</td><td>978-1-23</td></tr><tr><td>Publisher</td><td>Example Press</td></tr></table>")
     assert parsed["fields"]["isbn"] == "978-1-23"
     assert parsed["fields"]["publisher"] == "Example Press"
+
+
+def test_source_key_uses_mfn_not_session_recid():
+    page = FIXTURE.read_text(encoding="utf-8")
+    records, _ = parse_result_page(page, "https://lib.qazvin.iau.ir/portal/tabid/41/Default.aspx?_QISID=123")
+    keys = [r["source_key"] for r in records]
+    assert keys[0] == "simorgh:ghazvinuni:1:38531"
+    assert all(k.startswith("simorgh:ghazvinuni:1:") for k in keys)
+    assert len(set(keys)) == len(keys)
+    # RecId (29, 30, ...) is a per-search sequence; it is kept only as information.
+    assert [r["source_rec_id"] for r in records[:2]] == ["29", "30"]
+    assert records[0]["source_server"] == "ghazvinuni" and records[0]["source_db_id"] == "1"

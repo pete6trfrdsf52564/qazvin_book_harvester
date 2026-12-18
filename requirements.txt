@@ -1,4 +1,7 @@
 Scrapy>=2.11,<3.0
 lxml>=5.0,<7.0
 pydantic>=2.7,<3.0
+# development
 pytest>=8.0
+ruff>=0.5
+PyYAML>=6.0

@@ -1,10 +1,51 @@
+# Python
 .venv/
+venv/
 __pycache__/
 *.py[cod]
+*.egg-info/
+build/
+dist/
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Crawl data: never commit databases, raw datasets or exports
 data/
 exports/
+restored/
 *.sqlite3
 *.sqlite3-shm
 *.sqlite3-wal
+*.sqlite3.lock
+*.restore-tmp
+*.db
+*.jsonl
+*.jsonl.tmp
+*.har
+*.zip
+
+# Logs and reports can contain URLs, IPs or proxy details
+logs/
+reports/
+*.log
+.scrapy/
+
+# Secrets and local configuration
+.env
+.env.*
+*.pem
+*.key
+secrets.*
+proxies*.json
+*proxies*.json
+# Personal search-term list (terms.example.txt is the shared template)
+terms.txt
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

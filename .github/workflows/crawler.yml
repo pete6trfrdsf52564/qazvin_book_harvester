@@ -1,0 +1,216 @@
+name: Qazvin catalog crawler
+
+on:
+  workflow_dispatch:
+    inputs:
+      terms:
+        description: "Search terms, comma- or newline-separated (empty = terms.txt, or terms.example.txt)"
+        required: false
+        default: ""
+        type: string
+      field:
+        description: "Search field"
+        required: false
+        default: all
+        type: choice
+        options: [all, title, author, subject, publisher, authors, call_number, isbn]
+      max_pages:
+        description: "Maximum result pages per term (0 = all)"
+        required: false
+        default: "0"
+        type: string
+      max_runtime_minutes:
+        description: "Stop gracefully after this many minutes"
+        required: false
+        default: "300"
+        type: string
+      force:
+        description: "Re-run terms already marked complete"
+        required: false
+        default: false
+        type: boolean
+      retry_failed:
+        description: "Only retry searches with failed or incomplete records"
+        required: false
+        default: false
+        type: boolean
+      runner:
+        description: "Runner (GitHub-hosted IPs are usually refused by the catalog; see README)"
+        required: false
+        default: default
+        type: choice
+        options: [default, ubuntu-latest, self-hosted]
+  schedule:
+    # Saturdays 02:30 UTC (06:00 Tehran).
+    - cron: "30 2 * * 6"
+
+# One crawl at a time. A new run waits for the running one instead of cancelling it, so
+# every run restores the snapshot the previous run saved and no progress is overwritten.
+concurrency:
+  group: qazvin-crawler
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  PYTHONUNBUFFERED: "1"
+  PYTHONIOENCODING: utf-8
+  DB_PATH: data/qazvin_books.sqlite3
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Lint
+        run: ruff check qazvinbooks scripts tests
+      - name: Unit tests (HTTP is mocked; no request reaches the catalog)
+        run: python -m pytest -q
+
+  crawl:
+    name: Crawl
+    needs: test
+    runs-on: ${{ (inputs.runner != 'default' && inputs.runner) || vars.CRAWLER_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 350
+    env:
+      QB_PROXY_URL: ${{ secrets.QB_PROXY_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+
+      - name: Restore latest database snapshot
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p data exports reports logs
+          python scripts/restore_artifact.py --artifact-name qazvin-db --database "$DB_PATH" --info reports/restore.json
+          python -m qazvinbooks check-db --database "$DB_PATH" --allow-missing
+
+      - name: Resolve search terms
+        id: terms
+        env:
+          INPUT_TERMS: ${{ inputs.terms }}
+          VAR_TERMS: ${{ vars.CRAWLER_TERMS }}
+        run: |
+          if [ -n "$INPUT_TERMS" ]; then
+            printf '%s\n' "$INPUT_TERMS" | tr ',،;' '\n\n\n' > logs/terms.txt
+          elif [ -n "$VAR_TERMS" ]; then
+            printf '%s\n' "$VAR_TERMS" | tr ',،;' '\n\n\n' > logs/terms.txt
+          elif [ -f terms.txt ]; then
+            cp terms.txt logs/terms.txt
+          else
+            cp terms.example.txt logs/terms.txt
+          fi
+          echo "Search terms:"; grep -v '^\s*#' logs/terms.txt | sed '/^\s*$/d'
+
+      - name: Crawl catalog metadata
+        id: crawl
+        env:
+          FIELD: ${{ inputs.field || 'all' }}
+          MAX_PAGES: ${{ inputs.max_pages || '0' }}
+          MAX_RUNTIME: ${{ inputs.max_runtime_minutes || '300' }}
+          FORCE: ${{ inputs.force && '--force' || '' }}
+          RETRY_ONLY: ${{ inputs.retry_failed && 'yes' || 'no' }}
+        run: |
+          set +e
+          if [ "$RETRY_ONLY" = "yes" ]; then
+            python -m qazvinbooks retry-failed --database "$DB_PATH" --max-pages "$MAX_PAGES" \
+              --max-runtime-minutes "$MAX_RUNTIME" --log-file logs/crawl.log
+          else
+            python -m qazvinbooks crawl --terms-file logs/terms.txt --field "$FIELD" --max-pages "$MAX_PAGES" \
+              --max-runtime-minutes "$MAX_RUNTIME" --database "$DB_PATH" --log-file logs/crawl.log $FORCE
+          fi
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          echo "Crawler exit code: $code"
+          exit 0
+
+      - name: Verify database
+        id: verify
+        if: always()
+        run: |
+          if [ -f "$DB_PATH" ] && python -m qazvinbooks check-db --database "$DB_PATH"; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Export JSONL, app database and report
+        if: always() && steps.verify.outputs.ok == 'true'
+        run: |
+          python -m qazvinbooks export-jsonl --database "$DB_PATH" --output exports/books.jsonl
+          python -m qazvinbooks export-app-db --database "$DB_PATH" --output exports/qazvin_books_app.sqlite3
+          python -m qazvinbooks report --database "$DB_PATH" \
+            --export exports/books.jsonl --export exports/qazvin_books_app.sqlite3 \
+            --json reports/report.json --markdown reports/report.md
+          cat reports/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      # Only a database that passed integrity_check becomes the next run's starting point.
+      - name: Upload database snapshot
+        if: always() && steps.verify.outputs.ok == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qazvin-db
+          path: data/qazvin_books.sqlite3
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Upload exports
+        if: always() && steps.verify.outputs.ok == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qazvin-exports
+          path: |
+            exports/books.jsonl
+            exports/qazvin_books_app.sqlite3
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Upload report and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qazvin-report-and-logs
+          path: |
+            reports/
+            logs/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Fail when the crawl did not succeed
+        if: always()
+        env:
+          CODE: ${{ steps.crawl.outputs.exit_code }}
+          DB_OK: ${{ steps.verify.outputs.ok }}
+        run: |
+          if [ "$DB_OK" != "true" ]; then echo "::error::Database failed integrity check; snapshot not uploaded."; exit 1; fi
+          case "$CODE" in
+            0) echo "Crawl finished." ;;
+            3) echo "::error::The catalog answered HTTP 403 (IP refused). Use a self-hosted runner in Iran or set the QB_PROXY_URL secret."; exit 1 ;;
+            4) echo "::error::Another crawl holds the database lock."; exit 1 ;;
+            5) echo "::error::Restored database failed integrity check."; exit 1 ;;
+            *) echo "::error::Crawler exited with code ${CODE:-unknown}."; exit 1 ;;
+          esac

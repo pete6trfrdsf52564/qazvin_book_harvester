@@ -25,6 +25,7 @@ def test_decode_search_result_url():
 
 def test_uidx_schema_detects_search_regions_and_book_category():
     from pathlib import Path
+
     from qazvinbooks.protocol import inspect_uidx
 
     xml_file = Path(__file__).parent / "fixtures" / "uidx_sample.xml"
